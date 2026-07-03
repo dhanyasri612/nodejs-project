@@ -1,17 +1,16 @@
 const db = require('../config/database');
 
 /**
- * Checks if a room is available for a given time slot using MySQL.
+ * Checks if a room is available for a given time slot.
  */
 const checkAvailability = async (room_id, start_time, end_time) => {
     const query = `
-    SELECT id FROM bookings 
-    WHERE room_id = ? 
-    AND status = 'approved'
-    AND (start_time < ? AND end_time > ?)
-    LIMIT 1
-  `;
-    // start_time < new_end && end_time > new_start
+        SELECT id FROM bookings 
+        WHERE room_id = $1
+        AND status = 'approved'
+        AND (start_time < $2 AND end_time > $3)
+        LIMIT 1
+    `;
     const result = await db.query(query, [room_id, end_time, start_time]);
     return result.rows.length === 0;
 };
@@ -24,7 +23,7 @@ const suggestNextSlots = async (room_id, requested_duration_ms, start_search_tim
     let current_search = new Date(start_search_time);
 
     while (suggestions.length < 3) {
-        let potential_end = new Date(current_search.getTime() + requested_duration_ms);
+        const potential_end = new Date(current_search.getTime() + requested_duration_ms);
         const isAvailable = await checkAvailability(room_id, current_search, potential_end);
 
         if (isAvailable) {
@@ -46,13 +45,13 @@ const suggestNextSlots = async (room_id, requested_duration_ms, start_search_tim
  * Suggests alternate rooms for the same time slot.
  */
 const suggestAlternateRooms = async (start_time, end_time, required_capacity) => {
-    const [rooms] = await db.pool.execute(
-        'SELECT * FROM rooms WHERE capacity >= ? ORDER BY priority_level DESC',
-        [required_capacity]
+    const result = await db.query(
+        'SELECT * FROM rooms WHERE capacity >= $1 ORDER BY priority_level DESC',
+        [required_capacity || 1]
     );
 
     const availableRooms = [];
-    for (const room of rooms) {
+    for (const room of result.rows) {
         const isAvailable = await checkAvailability(room.id, start_time, end_time);
         if (isAvailable) {
             availableRooms.push(room);

@@ -8,7 +8,7 @@ exports.register = async (req, res) => {
         const { name, email, password, role } = req.body;
 
         // Check if user already exists
-        const checkUser = await db.query('SELECT id FROM users WHERE email = ?', [email]);
+        const checkUser = await db.query('SELECT id FROM users WHERE email = $1', [email]);
         if (checkUser.rows.length > 0) {
             return res.status(400).json({ message: 'User already exists' });
         }
@@ -17,12 +17,12 @@ exports.register = async (req, res) => {
         const hashedPassword = await bcrypt.hash(password, 8);
 
         // Create user
-        const [result] = await db.pool.execute(
-            'INSERT INTO users (name, email, password, role) VALUES (?, ?, ?, ?)',
+        const result = await db.query(
+            'INSERT INTO users (name, email, password, role) VALUES ($1, $2, $3, $4) RETURNING id',
             [name, email, hashedPassword, role || 'user']
         );
 
-        res.status(201).json({ message: 'User registered successfully', userId: result.insertId });
+        res.status(201).json({ message: 'User registered successfully', userId: result.rows[0].id });
     } catch (error) {
         res.status(500).json({ message: error.message });
     }
@@ -32,7 +32,7 @@ exports.login = async (req, res) => {
     try {
         const { email, password } = req.body;
 
-        const result = await db.query('SELECT * FROM users WHERE email = ?', [email]);
+        const result = await db.query('SELECT * FROM users WHERE email = $1', [email]);
         if (result.rows.length === 0) {
             return res.status(404).json({ message: 'User not found' });
         }

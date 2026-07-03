@@ -1,44 +1,37 @@
-const mysql = require('mysql2/promise');
+const { Pool } = require('pg');
 require('dotenv').config();
 const bcrypt = require('bcryptjs');
+const fs = require('fs');
+const path = require('path');
 
 async function seed() {
-    const connection = await mysql.createConnection({
-        host: process.env.DB_HOST,
-        user: process.env.DB_USER,
-        password: process.env.DB_PASSWORD,
-        port: process.env.DB_PORT || 3306
+    const pool = new Pool({
+        connectionString: process.env.DATABASE_URL,
+        ssl: { rejectUnauthorized: false }
     });
 
     try {
-        // 1. Create database if it doesn't exist
-        await connection.query(`CREATE DATABASE IF NOT EXISTS \`${process.env.DB_NAME}\``);
-        await connection.query(`USE \`${process.env.DB_NAME}\``);
-        console.log(`Database "${process.env.DB_NAME}" ensured.`);
-
-        // 2. Create Tables (Copying from schema.sql logic for safety)
-        const fs = require('fs');
-        const path = require('path');
+        // Initialize schema
         const schema = fs.readFileSync(path.join(__dirname, 'src', 'models', 'schema.sql'), 'utf8');
         const statements = schema.split(';').filter(s => s.trim());
-        for (let statement of statements) {
-            await connection.query(statement);
+        for (const statement of statements) {
+            await pool.query(statement);
         }
         console.log('Tables created/verified.');
 
-        // 3. Create Admin
+        // Create Admin
         const adminPassword = await bcrypt.hash('admin123', 8);
-        await connection.execute(`
-            INSERT IGNORE INTO users (name, email, password, role) 
-            VALUES (?, ?, ?, ?)`,
+        await pool.query(
+            `INSERT INTO users (name, email, password, role) VALUES ($1, $2, $3, $4)
+             ON CONFLICT (email) DO NOTHING`,
             ['Admin User', 'admin@example.com', adminPassword, 'admin']
         );
 
         // Create User
         const userPassword = await bcrypt.hash('user123', 8);
-        await connection.execute(`
-            INSERT IGNORE INTO users (name, email, password, role) 
-            VALUES (?, ?, ?, ?)`,
+        await pool.query(
+            `INSERT INTO users (name, email, password, role) VALUES ($1, $2, $3, $4)
+             ON CONFLICT (email) DO NOTHING`,
             ['Normal User', 'user@example.com', userPassword, 'user']
         );
 
@@ -50,19 +43,19 @@ async function seed() {
         ];
 
         for (const [name, capacity, priority] of rooms) {
-            await connection.execute(`
-                INSERT IGNORE INTO rooms (name, capacity, priority_level) 
-                VALUES (?, ?, ?)`,
+            await pool.query(
+                `INSERT INTO rooms (name, capacity, priority_level) VALUES ($1, $2, $3)
+                 ON CONFLICT (name) DO NOTHING`,
                 [name, capacity, priority]
             );
         }
 
-        console.log('MySQL Seeding completed successfully.');
-        await connection.end();
+        console.log('Seeding completed successfully.');
+        await pool.end();
         process.exit(0);
     } catch (error) {
         console.error('Seeding failed:', error);
-        if (connection) await connection.end();
+        await pool.end();
         process.exit(1);
     }
 }
