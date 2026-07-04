@@ -20,6 +20,7 @@ const StatusBadge = ({ status }) => {
         pending:   { bg: 'rgba(251,191,36,0.15)',   color: '#fbbf24', icon: <Clock size={13}/> },
         rejected:  { bg: 'rgba(244,63,94,0.15)',    color: '#f43f5e', icon: <XCircle size={13}/> },
         cancelled: { bg: 'rgba(148,163,184,0.15)',  color: '#94a3b8', icon: <XCircle size={13}/> },
+        completed: { bg: 'rgba(139,92,246,0.15)',   color: '#8b5cf6', icon: <CheckCircle size={13}/> },
     };
     const s = map[status] || map.pending;
     return (
@@ -262,7 +263,7 @@ const AdminPanel = ({ rooms, onRefresh, toast }) => {
                                                     paddingAngle={3} label={({ status, percent }) => `${status} ${(percent * 100).toFixed(0)}%`}
                                                     labelLine={false}>
                                                     {stats.bookings_by_status.map((entry) => {
-                                                        const colors = { approved: '#10b981', pending: '#fbbf24', rejected: '#f43f5e', cancelled: '#94a3b8' };
+                                                        const colors = { approved: '#10b981', pending: '#fbbf24', rejected: '#f43f5e', cancelled: '#94a3b8', completed: '#8b5cf6' };
                                                         return <Cell key={entry.status} fill={colors[entry.status] || '#2dd4bf'} />;
                                                     })}
                                                 </Pie>
@@ -387,8 +388,9 @@ const AdminPanel = ({ rooms, onRefresh, toast }) => {
                         <select value={statusFilter} onChange={e => { setStatusFilter(e.target.value); setBookingPage(1); }}
                             style={{ background: 'rgba(15,23,42,0.6)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '8px', padding: '8px 12px', color: 'white', fontSize: '13px' }}>
                             <option value="">All Statuses</option>
-                            <option value="approved">Approved</option>
                             <option value="pending">Pending</option>
+                            <option value="approved">Approved</option>
+                            <option value="completed">Completed</option>
                             <option value="rejected">Rejected</option>
                             <option value="cancelled">Cancelled</option>
                         </select>
@@ -411,11 +413,23 @@ const AdminPanel = ({ rooms, onRefresh, toast }) => {
                                         <>
                                             <button onClick={() => handleBookingStatus(b.id, 'approved')}
                                                 style={{ background: 'rgba(16,185,129,0.15)', border: '1px solid #10b981', color: '#10b981', padding: '6px 12px', borderRadius: '8px', cursor: 'pointer', fontSize: '12px', fontWeight: '600' }}>
-                                                Approve
+                                                ✓ Approve
                                             </button>
                                             <button onClick={() => handleBookingStatus(b.id, 'rejected')}
                                                 style={{ background: 'rgba(244,63,94,0.15)', border: '1px solid var(--error-red)', color: 'var(--error-red)', padding: '6px 12px', borderRadius: '8px', cursor: 'pointer', fontSize: '12px', fontWeight: '600' }}>
-                                                Reject
+                                                ✗ Reject
+                                            </button>
+                                        </>
+                                    )}
+                                    {b.status === 'approved' && (
+                                        <>
+                                            <button onClick={() => handleBookingStatus(b.id, 'rejected')}
+                                                style={{ background: 'rgba(244,63,94,0.15)', border: '1px solid var(--error-red)', color: 'var(--error-red)', padding: '6px 12px', borderRadius: '8px', cursor: 'pointer', fontSize: '12px', fontWeight: '600' }}>
+                                                ✗ Reject
+                                            </button>
+                                            <button onClick={() => handleBookingStatus(b.id, 'pending')}
+                                                style={{ background: 'rgba(251,191,36,0.1)', border: '1px solid #fbbf24', color: '#fbbf24', padding: '6px 12px', borderRadius: '8px', cursor: 'pointer', fontSize: '12px', fontWeight: '600' }}>
+                                                ↩ Revert
                                             </button>
                                         </>
                                     )}
@@ -607,6 +621,32 @@ const UserPanel = ({ rooms, onRefresh, toast }) => {
                                             <Clock size={12}/>
                                             {new Date(b.start_time).toLocaleString()} → {new Date(b.end_time).toLocaleString()}
                                         </div>
+                                        {/* Status hint message */}
+                                        {b.status === 'pending' && (
+                                            <div style={{ marginTop: '6px', fontSize: '12px', color: '#fbbf24', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                                                <Clock size={12}/> Waiting for admin approval
+                                            </div>
+                                        )}
+                                        {b.status === 'rejected' && (
+                                            <div style={{ marginTop: '6px', fontSize: '12px', color: '#f43f5e', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                                                <XCircle size={12}/> Your request was rejected by admin
+                                            </div>
+                                        )}
+                                        {b.status === 'approved' && !isPast && (
+                                            <div style={{ marginTop: '6px', fontSize: '12px', color: '#10b981', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                                                <CheckCircle size={12}/> Confirmed — enjoy your meeting!
+                                            </div>
+                                        )}
+                                        {b.status === 'completed' && (
+                                            <div style={{ marginTop: '6px', fontSize: '12px', color: '#8b5cf6', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                                                <CheckCircle size={12}/> Session completed
+                                            </div>
+                                        )}
+                                        {isPast && b.status === 'approved' && (
+                                            <div style={{ marginTop: '6px', fontSize: '12px', color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                                                <Clock size={12}/> Completed
+                                            </div>
+                                        )}
                                     </div>
                                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                                         <StatusBadge status={b.status} />
@@ -614,6 +654,12 @@ const UserPanel = ({ rooms, onRefresh, toast }) => {
                                             <button onClick={() => handleCancel(b.id)}
                                                 style={{ background: 'rgba(244,63,94,0.1)', border: '1px solid rgba(244,63,94,0.4)', color: 'var(--error-red)', padding: '6px 12px', borderRadius: '8px', cursor: 'pointer', fontSize: '12px', fontWeight: '600' }}>
                                                 Cancel
+                                            </button>
+                                        )}
+                                        {b.status === 'pending' && (
+                                            <button onClick={() => handleCancel(b.id)}
+                                                style={{ background: 'rgba(244,63,94,0.1)', border: '1px solid rgba(244,63,94,0.4)', color: 'var(--error-red)', padding: '6px 12px', borderRadius: '8px', cursor: 'pointer', fontSize: '12px', fontWeight: '600' }}>
+                                                Withdraw
                                             </button>
                                         )}
                                     </div>

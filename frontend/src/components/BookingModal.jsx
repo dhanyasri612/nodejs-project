@@ -32,7 +32,7 @@ const BookingModal = ({ room, initialStart, initialEnd, onClose, onSuccess }) =>
                 required_capacity: room.capacity,
                 title
             });
-            onSuccess('Room booked successfully!');
+            onSuccess('Booking request submitted! Awaiting admin approval.');
         } catch (err) {
             if (err.response?.status === 409) {
                 setSuggestions(err.response.data.suggestions);

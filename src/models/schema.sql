@@ -50,6 +50,7 @@ DO $$ BEGIN
     END IF;
 END $$;
 
--- Update status constraint to include cancelled
+-- Update status constraint to include completed
 ALTER TABLE bookings DROP CONSTRAINT IF EXISTS bookings_status_check;
-ALTER TABLE bookings ADD CONSTRAINT bookings_status_check CHECK (status IN ('pending', 'approved', 'rejected', 'cancelled'));
+ALTER TABLE bookings ADD CONSTRAINT bookings_status_check 
+    CHECK (status IN ('pending', 'approved', 'rejected', 'cancelled', 'completed'));

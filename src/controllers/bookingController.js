@@ -1,6 +1,21 @@
 const db = require('../config/database');
 const { checkAvailability, suggestNextSlots, suggestAlternateRooms } = require('../utils/bookingUtils');
 
+// Auto-complete bookings whose end_time has passed — called on every relevant request
+const autoCompleteExpiredBookings = async () => {
+    await db.query(`
+        UPDATE bookings 
+        SET status = 'completed', updated_at = NOW()
+        WHERE status = 'approved' AND end_time < NOW()
+    `);
+    // Also expire stale pending bookings whose start_time has passed
+    await db.query(`
+        UPDATE bookings 
+        SET status = 'cancelled', updated_at = NOW()
+        WHERE status = 'pending' AND start_time < NOW()
+    `);
+};
+
 exports.requestBooking = async (req, res) => {
     const client = await db.pool.connect();
     try {
@@ -19,10 +34,12 @@ exports.requestBooking = async (req, res) => {
 
         await client.query('BEGIN');
 
+        // Block on approved AND pending (not completed/cancelled/rejected)
         const conflictQuery = `
             SELECT id FROM bookings 
             WHERE room_id = $1 
-            AND status = 'approved'
+            AND status IN ('approved', 'pending')
+            AND start_time >= NOW()
             AND (start_time < $2 AND end_time > $3)
             FOR UPDATE
         `;
@@ -40,11 +57,11 @@ exports.requestBooking = async (req, res) => {
 
         const result = await client.query(
             'INSERT INTO bookings (user_id, room_id, start_time, end_time, status, title) VALUES ($1, $2, $3, $4, $5, $6) RETURNING *',
-            [user_id, room_id, start, end, 'approved', title || '']
+            [user_id, room_id, start, end, 'pending', title || '']
         );
 
         await client.query('COMMIT');
-        res.status(201).json({ message: 'Booking successful', booking: result.rows[0] });
+        res.status(201).json({ message: 'Booking request submitted! Awaiting admin approval.', booking: result.rows[0] });
     } catch (error) {
         await client.query('ROLLBACK');
         res.status(500).json({ message: error.message });
@@ -55,12 +72,26 @@ exports.requestBooking = async (req, res) => {
 
 exports.getUserBookings = async (req, res) => {
     try {
-        const { page = 1, limit = 10 } = req.query;
+        await autoCompleteExpiredBookings();
+
+        const { page = 1, limit = 10, status } = req.query;
         const offset = (page - 1) * parseInt(limit);
 
+        const conditions = ['b.user_id = $1'];
+        const params = [req.userId];
+
+        if (status) {
+            conditions.push(`b.status = $${params.length + 1}`);
+            params.push(status);
+        } else {
+            conditions.push(`b.status != 'cancelled'`);
+        }
+
+        const where = 'WHERE ' + conditions.join(' AND ');
+
         const countResult = await db.query(
-            "SELECT COUNT(*) as count FROM bookings WHERE user_id = $1 AND status != 'cancelled'",
-            [req.userId]
+            `SELECT COUNT(*) as count FROM bookings b ${where}`,
+            params
         );
         const total = parseInt(countResult.rows[0].count);
 
@@ -68,10 +99,10 @@ exports.getUserBookings = async (req, res) => {
             `SELECT b.*, r.name as room_name, r.capacity as room_capacity, r.amenities
              FROM bookings b 
              JOIN rooms r ON b.room_id = r.id 
-             WHERE b.user_id = $1 AND b.status != 'cancelled'
+             ${where}
              ORDER BY b.start_time DESC 
-             LIMIT $2 OFFSET $3`,
-            [req.userId, parseInt(limit), offset]
+             LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+            [...params, parseInt(limit), offset]
         );
 
         res.status(200).json({
@@ -87,6 +118,8 @@ exports.getUserBookings = async (req, res) => {
 
 exports.getAllBookings = async (req, res) => {
     try {
+        await autoCompleteExpiredBookings();
+
         const { page = 1, limit = 20, status } = req.query;
         const offset = (page - 1) * parseInt(limit);
 
@@ -98,8 +131,7 @@ exports.getAllBookings = async (req, res) => {
         }
 
         const countResult = await db.query(
-            `SELECT COUNT(*) as count FROM bookings b ${where}`,
-            params
+            `SELECT COUNT(*) as count FROM bookings b ${where}`, params
         );
         const total = parseInt(countResult.rows[0].count);
 
@@ -135,7 +167,7 @@ exports.cancelBooking = async (req, res) => {
         const { id } = req.params;
         const result = await db.query(
             `UPDATE bookings SET status = 'cancelled', updated_at = NOW()
-             WHERE id = $1 AND user_id = $2 AND status = 'approved'
+             WHERE id = $1 AND user_id = $2 AND status IN ('approved', 'pending')
              RETURNING *`,
             [id, req.userId]
         );
@@ -148,24 +180,26 @@ exports.cancelBooking = async (req, res) => {
     }
 };
 
-// Admin approves or rejects a booking
+// Admin updates booking status — approve, reject, or revert approved back to pending
 exports.updateBookingStatus = async (req, res) => {
     try {
         const { id } = req.params;
         const { status } = req.body;
 
-        if (!['approved', 'rejected'].includes(status)) {
-            return res.status(400).json({ message: 'Status must be approved or rejected' });
+        if (!['approved', 'rejected', 'pending'].includes(status)) {
+            return res.status(400).json({ message: 'Status must be approved, rejected, or pending' });
         }
 
+        // approved → can go to rejected or back to pending
+        // pending → can go to approved or rejected
         const result = await db.query(
             `UPDATE bookings SET status = $1, updated_at = NOW()
-             WHERE id = $2 AND status = 'pending'
+             WHERE id = $2 AND status IN ('pending', 'approved')
              RETURNING *`,
             [status, id]
         );
         if (result.rows.length === 0) {
-            return res.status(404).json({ message: 'Booking not found or already processed' });
+            return res.status(404).json({ message: 'Booking not found or cannot be changed' });
         }
         res.status(200).json({ message: `Booking ${status}`, booking: result.rows[0] });
     } catch (error) {
@@ -173,7 +207,7 @@ exports.updateBookingStatus = async (req, res) => {
     }
 };
 
-// Public availability check — used by regular users to check room availability
+// Availability check for regular users
 exports.checkRoomAvailability = async (req, res) => {
     try {
         const { start_time, end_time } = req.query;
@@ -185,13 +219,13 @@ exports.checkRoomAvailability = async (req, res) => {
 
         const result = await db.query(
             `SELECT DISTINCT room_id FROM bookings
-             WHERE status = 'approved'
+             WHERE status IN ('approved', 'pending')
+             AND start_time >= NOW()
              AND (start_time < $1 AND end_time > $2)`,
             [end, start]
         );
 
-        const bookedRoomIds = result.rows.map(r => r.room_id);
-        res.status(200).json({ booked_room_ids: bookedRoomIds });
+        res.status(200).json({ booked_room_ids: result.rows.map(r => r.room_id) });
     } catch (error) {
         res.status(500).json({ message: error.message });
     }
@@ -200,38 +234,31 @@ exports.checkRoomAvailability = async (req, res) => {
 // Admin stats
 exports.getStats = async (req, res) => {
     try {
+        await autoCompleteExpiredBookings();
+
         const [totalBookings, totalRooms, totalUsers, todayBookings,
                bookingsPerDay, bookingsPerRoom, bookingsByStatus] = await Promise.all([
-            db.query("SELECT COUNT(*) as count FROM bookings WHERE status != 'cancelled'"),
+            db.query("SELECT COUNT(*) as count FROM bookings WHERE status NOT IN ('cancelled')"),
             db.query('SELECT COUNT(*) as count FROM rooms'),
             db.query("SELECT COUNT(*) as count FROM users WHERE role = 'user'"),
-            db.query(
-                "SELECT COUNT(*) as count FROM bookings WHERE status = 'approved' AND DATE(start_time) = CURRENT_DATE"
-            ),
-            // Bookings per day — last 7 days
+            db.query("SELECT COUNT(*) as count FROM bookings WHERE status IN ('approved','completed') AND DATE(start_time) = CURRENT_DATE"),
             db.query(`
-                SELECT TO_CHAR(DATE(start_time), 'Mon DD') as day,
-                       COUNT(*) as count
+                SELECT TO_CHAR(DATE(start_time), 'Mon DD') as day, COUNT(*) as count
                 FROM bookings
                 WHERE start_time >= CURRENT_DATE - INTERVAL '6 days'
-                AND status != 'cancelled'
+                AND status NOT IN ('cancelled')
                 GROUP BY DATE(start_time), TO_CHAR(DATE(start_time), 'Mon DD')
                 ORDER BY DATE(start_time)
             `),
-            // Bookings per room
             db.query(`
                 SELECT r.name as room, COUNT(b.id) as count
                 FROM rooms r
-                LEFT JOIN bookings b ON r.id = b.room_id AND b.status != 'cancelled'
-                GROUP BY r.name
-                ORDER BY count DESC
+                LEFT JOIN bookings b ON r.id = b.room_id AND b.status NOT IN ('cancelled')
+                GROUP BY r.name ORDER BY count DESC
             `),
-            // Bookings by status
             db.query(`
                 SELECT status, COUNT(*) as count
-                FROM bookings
-                GROUP BY status
-                ORDER BY count DESC
+                FROM bookings GROUP BY status ORDER BY count DESC
             `)
         ]);
 

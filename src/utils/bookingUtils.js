@@ -7,7 +7,8 @@ const checkAvailability = async (room_id, start_time, end_time) => {
     const query = `
         SELECT id FROM bookings 
         WHERE room_id = $1
-        AND status = 'approved'
+        AND status IN ('approved', 'pending')
+        AND start_time >= NOW()
         AND (start_time < $2 AND end_time > $3)
         LIMIT 1
     `;

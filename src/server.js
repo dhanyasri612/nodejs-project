@@ -68,7 +68,7 @@ async function runMigrations() {
     await db.query(`ALTER TABLE bookings DROP CONSTRAINT IF EXISTS bookings_status_check`);
     await db.query(`
         ALTER TABLE bookings ADD CONSTRAINT bookings_status_check
-        CHECK (status IN ('pending', 'approved', 'rejected', 'cancelled'))
+        CHECK (status IN ('pending', 'approved', 'rejected', 'cancelled', 'completed'))
     `);
 
     // Indexes
